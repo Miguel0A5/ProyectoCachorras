@@ -8,6 +8,8 @@ Nota: Al descargar los archivos con sufijo `-v3`, renómbralos a
 """
 
 import sys
+import impresiones as imp
+import metodos_procesos as mp
 
 def pausa() -> None:
     input("\n[Presiona ENTER para continuar...]")
