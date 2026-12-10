@@ -1,9 +1,9 @@
 """
-Métodos y Procesos (Lógica Matemática, Estadística y Simulación) (v3)
+Módulo 2: Métodos y Procesos (Lógica Matemática, Estadística y Simulación) (v3)
 Proyecto: Supermercado "Súper Orizaba" — Simulación de Línea de Cajas
 Asignatura: Simulación de Sistemas
 
-Actividades que realiza:
+Responsabilidades de este módulo (Integrante 2):
 - Generación de números pseudoaleatorios (Generador Congruencial Lineal Mixto).
 - Pruebas estadísticas de uniformidad e independencia (7 pruebas del temario).
 - Generación de variables aleatorias no uniformes (Transformación Inversa,
@@ -15,6 +15,7 @@ Actividades que realiza:
 from collections import Counter
 import math
 from typing import Dict, List, Optional, Tuple
+
 import numpy as np
 from scipy import stats
 import pandas as pd
@@ -425,3 +426,300 @@ def ejecutar_bateria_pruebas(numeros: List[float], alpha: float = 0.05) -> List[
     ]
     return resultados
 
+
+# ==============================================================================
+# 3. GENERACIÓN DE VARIABLES ALEATORIAS NO-UNIFORMES (UNIDAD 5)
+# ==============================================================================
+
+def inversa_exponencial(numeros_r: List[float], lam: float) -> Tuple[pd.DataFrame, List[float]]:
+    """
+    Método de Transformación Inversa (Distribución Exponencial):
+        X = -ln(1 - r) / lambda
+    Modela los tiempos entre llegadas de clientes al supermercado.
+    """
+    if lam <= 0:
+        raise ValueError("La tasa lambda debe ser mayor que 0.")
+    registros = []
+    valores_x = []
+    for i, r in enumerate(numeros_r, start=1):
+        r_seguro = min(max(r, 1e-12), 1.0 - 1e-12)
+        x = -math.log(1.0 - r_seguro) / lam
+        valores_x.append(x)
+        registros.append({
+            "Muestra": i,
+            "r_i": round(r, 4),
+            "X_Exponencial (min)": round(x, 4),
+        })
+    return pd.DataFrame(registros), valores_x
+
+
+def composicion_tiempo_cobro(
+    pares_r: List[Tuple[float, float]],
+    prob_rapida: float = 0.40,
+    rango_rapida: Tuple[float, float] = (1.0, 3.0),
+    rango_normal: Tuple[float, float] = (4.0, 9.0),
+) -> Tuple[pd.DataFrame, List[Dict]]:
+    """
+    Método de Composición (Mezcla de 2 Distribuciones Uniformes):
+    - Con prob `prob_rapida`: Caja Rápida (<=10 art.) -> U(a1, b1) min
+    - Con prob `1 - prob_rapida`: Caja Normal (>10 art.) -> U(a2, b2) min
+    """
+    registros = []
+    servicios = []
+    a1, b1 = rango_rapida
+    a2, b2 = rango_normal
+
+    for i, (r1, r2) in enumerate(pares_r, start=1):
+        if r1 < prob_rapida:
+            tipo = "Rapida (<=10 art)"
+            x = a1 + (b1 - a1) * r2
+        else:
+            tipo = "Normal (>10 art)"
+            x = a2 + (b2 - a2) * r2
+        servicios.append({"tipo": tipo, "duracion": x})
+        registros.append({
+            "Muestra": i,
+            "r1_Selector": round(r1, 4),
+            "r2_Valor": round(r2, 4),
+            "Tipo_Compra": tipo,
+            "Tiempo_Cobro (min)": round(x, 4),
+        })
+    return pd.DataFrame(registros), servicios
+
+
+def aceptacion_rechazo_carga(numeros_r: List[float], cantidad_objetivo: int = 10) -> Dict:
+    """
+    Método de Aceptación y Rechazo para f(x) = 3x^2 en [0, 1] con g(x) = 1, M = 3.
+    Condición de aceptación: r2 <= f(r1) / (M * g(r1)) = r1^2.
+    """
+    aceptados = []
+    intentos = 0
+    idx = 0
+    flujo = asegurar_flujo_pseudoaleatorio(numeros_r, max(cantidad_objetivo * 8, 100))
+
+    while len(aceptados) < cantidad_objetivo:
+        if idx + 1 >= len(flujo):
+            flujo = asegurar_flujo_pseudoaleatorio(flujo, len(flujo) + 100)
+        r1 = flujo[idx]
+        r2 = flujo[idx + 1]
+        idx += 2
+        intentos += 1
+        if r2 <= (r1 ** 2):
+            aceptados.append({
+                "Intento": intentos,
+                "r1 (Candidato X)": round(r1, 4),
+                "r2 (Filtro)": round(r2, 4),
+                "X_Aceptado": round(r1, 4),
+            })
+
+    eficiencia = (len(aceptados) / intentos) * 100.0 if intentos > 0 else 0.0
+    return {
+        "df": pd.DataFrame(aceptados),
+        "valores": [item["X_Aceptado"] for item in aceptados],
+        "intentos": intentos,
+        "eficiencia_pct": eficiencia,
+    }
+
+
+# ==============================================================================
+# 4. MOTOR DE SIMULACIÓN: SÚPER ORIZABA (LÍNEA DE CAJAS)
+# ==============================================================================
+
+def _calcular_max_fila(eventos_clientes: List[Tuple[float, float]]) -> int:
+    """
+    Calcula la longitud máxima de fila contando cuántos clientes están en espera
+    (t_llegada <= t < t_inicio) en los instantes de llegada.
+    """
+    max_cola = 0
+    for i, (t_arr, t_ini) in enumerate(eventos_clientes):
+        if t_ini > t_arr:
+            # Clientes previos que siguen esperando en el instante t_arr
+            en_espera = sum(1 for (a, ini) in eventos_clientes[: i + 1] if a <= t_arr < ini)
+            if en_espera > max_cola:
+                max_cola = en_espera
+    return max_cola
+
+
+def simular_super_orizaba(
+    num_clientes: int = 30,
+    tasa_llegada: float = 0.65,
+    prob_rapida: float = 0.40,
+    num_cajas_rapidas: int = 1,
+    num_cajas_normales: int = 2,
+    rango_rapida: Tuple[float, float] = (1.0, 3.0),
+    rango_normal: Tuple[float, float] = (4.0, 9.0),
+    numeros_r: Optional[List[float]] = None,
+) -> Dict:
+    """
+    Simula la línea de cajas de "Súper Orizaba" (eventos discretos / procesos):
+    - Llegadas con tiempos entre arribos Exponenciales (Transformación Inversa).
+    - Clasificación y tiempo de servicio por Composición (Caja Rápida vs Normal).
+    - Asignación a la primera caja disponible de su tipo.
+    """
+    if num_clientes <= 0:
+        raise ValueError("El número de clientes debe ser mayor a 0.")
+    if num_cajas_rapidas < 1 or num_cajas_normales < 1:
+        raise ValueError("Debe haber al menos 1 caja rápida y 1 caja normal.")
+
+    # Se requieren 3 números pseudoaleatorios por cliente:
+    # r_llegada, r1_selector_tipo, r2_tiempo_servicio
+    flujo = asegurar_flujo_pseudoaleatorio(numeros_r, num_clientes * 3)
+
+    r_llegadas = [flujo[3 * i] for i in range(num_clientes)]
+    pares_servicio = [(flujo[3 * i + 1], flujo[3 * i + 2]) for i in range(num_clientes)]
+
+    _, tiempos_entre_llegadas = inversa_exponencial(r_llegadas, lam=tasa_llegada)
+    _, datos_servicio = composicion_tiempo_cobro(
+        pares_servicio,
+        prob_rapida=prob_rapida,
+        rango_rapida=rango_rapida,
+        rango_normal=rango_normal,
+    )
+
+    cajas_rapidas_libres = [0.0] * num_cajas_rapidas
+    cajas_normales_libres = [0.0] * num_cajas_normales
+    ocupacion_rapidas = [0.0] * num_cajas_rapidas
+    ocupacion_normales = [0.0] * num_cajas_normales
+
+    reloj_llegada = 0.0
+    registros = []
+    eventos_rapida = []
+    eventos_normal = []
+
+    for i in range(num_clientes):
+        entre_llegada = 0.0 if i == 0 else tiempos_entre_llegadas[i]
+        reloj_llegada += entre_llegada
+
+        tipo = datos_servicio[i]["tipo"]
+        duracion = datos_servicio[i]["duracion"]
+
+        if tipo.startswith("Rapida"):
+            idx_caja = int(np.argmin(cajas_rapidas_libres))
+            t_libre = cajas_rapidas_libres[idx_caja]
+            t_inicio = max(reloj_llegada, t_libre)
+            t_espera = t_inicio - reloj_llegada
+            t_salida = t_inicio + duracion
+            t_sistema = t_salida - reloj_llegada
+
+            cajas_rapidas_libres[idx_caja] = t_salida
+            ocupacion_rapidas[idx_caja] += duracion
+            nombre_caja = f"Rápida-{idx_caja + 1}"
+            eventos_rapida.append((reloj_llegada, t_inicio))
+        else:
+            idx_caja = int(np.argmin(cajas_normales_libres))
+            t_libre = cajas_normales_libres[idx_caja]
+            t_inicio = max(reloj_llegada, t_libre)
+            t_espera = t_inicio - reloj_llegada
+            t_salida = t_inicio + duracion
+            t_sistema = t_salida - reloj_llegada
+
+            cajas_normales_libres[idx_caja] = t_salida
+            ocupacion_normales[idx_caja] += duracion
+            nombre_caja = f"Normal-{idx_caja + 1}"
+            eventos_normal.append((reloj_llegada, t_inicio))
+
+        registros.append({
+            "Cliente": i + 1,
+            "Tipo_Compra": "Rápida (<=10 art.)" if tipo.startswith("Rapida") else "Normal (>10 art.)",
+            "Caja": nombre_caja,
+            "T_Llegada": round(reloj_llegada, 2),
+            "T_Servicio": round(duracion, 2),
+            "T_Inicio": round(t_inicio, 2),
+            "T_Espera": round(t_espera, 2),
+            "T_Salida": round(t_salida, 2),
+            "T_Sistema": round(t_sistema, 2),
+        })
+
+    df = pd.DataFrame(registros)
+    t_fin_simulacion = max(max(cajas_rapidas_libres), max(cajas_normales_libres), 1e-9)
+
+    esperas_rap = [r["T_Espera"] for r in registros if r["Tipo_Compra"].startswith("Rápida")]
+    esperas_nor = [r["T_Espera"] for r in registros if r["Tipo_Compra"].startswith("Normal")]
+    sin_espera = sum(1 for r in registros if r["T_Espera"] == 0.0)
+
+    utilizacion_cajas = {}
+    for idx, oc in enumerate(ocupacion_rapidas, start=1):
+        utilizacion_cajas[f"Rápida-{idx}"] = round((oc / t_fin_simulacion) * 100.0, 2)
+    for idx, oc in enumerate(ocupacion_normales, start=1):
+        utilizacion_cajas[f"Normal-{idx}"] = round((oc / t_fin_simulacion) * 100.0, 2)
+
+    kpis = {
+        "num_clientes": num_clientes,
+        "clientes_rapida": len(esperas_rap),
+        "clientes_normal": len(esperas_nor),
+        "configuracion": f"{num_cajas_rapidas} Rápida(s) + {num_cajas_normales} Normal(es)",
+        "tiempo_total_sim": round(t_fin_simulacion, 2),
+        "espera_promedio_general": round(float(df["T_Espera"].mean()), 2),
+        "espera_promedio_rapida": round(float(np.mean(esperas_rap)) if esperas_rap else 0.0, 2),
+        "espera_promedio_normal": round(float(np.mean(esperas_nor)) if esperas_nor else 0.0, 2),
+        "sistema_promedio": round(float(df["T_Sistema"].mean()), 2),
+        "max_fila_rapida": _calcular_max_fila(eventos_rapida),
+        "max_fila_normal": _calcular_max_fila(eventos_normal),
+        "pct_sin_espera": round((sin_espera / num_clientes) * 100.0, 2),
+        "utilizacion_cajas": utilizacion_cajas,
+        "utilizacion_promedio_normales": round(
+            float(np.mean([v for k, v in utilizacion_cajas.items() if k.startswith("Normal")])), 2
+        ),
+    }
+
+    return {"df": df, "kpis": kpis}
+
+
+# ==============================================================================
+# 5. TEORÍA DE COLAS BÁSICA — 1 CAJA DE SÚPER ORIZABA (UNIDADES 1 & 7)
+# ==============================================================================
+
+def simular_cola_basica_unidad1(
+    llegadas: Optional[List[float]] = None,
+    servicios: Optional[List[float]] = None,
+) -> Dict:
+    """
+    Simulación básica de 1 servidor (FIFO), basada en el módulo de Unidad 1 & 7
+    de clase (`ejec_colas_caja`).
+    """
+    if llegadas is None:
+        llegadas = [0, 2, 3, 5]
+    if servicios is None:
+        servicios = [3, 4, 2, 3]
+
+    if not llegadas or len(llegadas) != len(servicios):
+        raise ValueError("Las listas de llegadas y servicios deben tener la misma cantidad de elementos.")
+
+    t_inicio, t_espera, t_salida, t_sistema = [], [], [], []
+    t_caja_libre = 0.0
+    tiempo_ocupado = 0.0
+
+    for arr, dur in zip(llegadas, servicios):
+        inicio = max(float(arr), t_caja_libre)
+        espera = inicio - float(arr)
+        salida = inicio + float(dur)
+        sistema = salida - float(arr)
+
+        t_inicio.append(round(inicio, 2))
+        t_espera.append(round(espera, 2))
+        t_salida.append(round(salida, 2))
+        t_sistema.append(round(sistema, 2))
+
+        t_caja_libre = salida
+        tiempo_ocupado += float(dur)
+
+    df = pd.DataFrame({
+        "Cliente": range(1, len(llegadas) + 1),
+        "T_Llegada": llegadas,
+        "T_Servicio": servicios,
+        "T_Inicio": t_inicio,
+        "T_Espera_Fila": t_espera,
+        "T_Salida": t_salida,
+        "T_Sistema": t_sistema,
+    })
+
+    tiempo_total = max(t_caja_libre, 1e-9)
+    return {
+        "df": df,
+        "num_clientes": len(llegadas),
+        "espera_promedio": float(df["T_Espera_Fila"].mean()),
+        "sistema_promedio": float(df["T_Sistema"].mean()),
+        "utilizacion_pct": round((tiempo_ocupado / tiempo_total) * 100.0, 2),
+    }
+    
+#Métodos de cálculo
